@@ -47,8 +47,10 @@ var _ framework.SharedLister = &Snapshot{}
 // NewEmptySnapshot initializes a Snapshot struct and returns it.
 func NewEmptySnapshot() *Snapshot {
 	return &Snapshot{
+		// 节点信息映射
 		nodeInfoMap: make(map[string]*framework.NodeInfo),
-		usedPVCSet:  sets.NewString(),
+		// 已使用pvc集合
+		usedPVCSet: sets.NewString(),
 	}
 }
 

@@ -274,6 +274,7 @@ func NewFramework(r Registry, profile *config.KubeSchedulerProfile, stopCh <-cha
 	}
 
 	// get needed plugins from config
+	// 根据profile中的enable来选择初始化哪些调度插件
 	pg := f.pluginsNeeded(profile.Plugins)
 
 	pluginConfig := make(map[string]runtime.Object, len(profile.PluginConfig))
@@ -305,6 +306,7 @@ func NewFramework(r Registry, profile *config.KubeSchedulerProfile, stopCh <-cha
 				Args: args,
 			})
 		}
+		// 真正初始化每个插件的函数
 		p, err := factory(args, f)
 		if err != nil {
 			return nil, fmt.Errorf("initializing plugin %q: %w", name, err)

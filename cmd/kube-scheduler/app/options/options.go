@@ -179,6 +179,7 @@ func (o *Options) ApplyLeaderElectionTo(cfg *kubeschedulerconfig.KubeSchedulerCo
 }
 
 // initFlags initializes flags by section name.
+// 根据kube-scheduler的启动命令，将args的值赋予o.Flags，用于后续参数配置
 func (o *Options) initFlags() {
 	if o.Flags != nil {
 		return
@@ -210,13 +211,16 @@ func (o *Options) ApplyTo(logger klog.Logger, c *schedulerappconfig.Config) erro
 		o.ApplyLeaderElectionTo(o.ComponentConfig)
 		c.ComponentConfig = *o.ComponentConfig
 	} else {
+		// 读取--config 配置的配置文件，读取其中的conf，转化为KubeSchedulerConfiguration
 		cfg, err := loadConfigFromFile(logger, o.ConfigFile)
 		if err != nil {
 			return err
 		}
 		// If the --config arg is specified, honor the leader election CLI args only.
+		// 从kube-scheduler的命令行中读取各种参数
 		o.ApplyLeaderElectionTo(cfg)
 
+		// 验证KubeSchedulerConfiguration结构体的有效性
 		if err := validation.ValidateKubeSchedulerConfiguration(cfg); err != nil {
 			return err
 		}
@@ -278,12 +282,15 @@ func (o *Options) Config(ctx context.Context) (*schedulerappconfig.Config, error
 		}
 	}
 
+	// 将--config中的conf，转化为KubeSchedulerConfiguration，并将改值复制给c
 	c := &schedulerappconfig.Config{}
 	if err := o.ApplyTo(logger, c); err != nil {
 		return nil, err
 	}
 
 	// Prepare kube clients.
+	// 根据kubeconfig初始化client
+	// eventClient用于将kube-scheduler产生的各种event上报给api-server
 	client, eventClient, err := createClients(c.KubeConfig)
 	if err != nil {
 		return nil, err
@@ -312,6 +319,7 @@ func (o *Options) Config(ctx context.Context) (*schedulerappconfig.Config, error
 	c.DynInformerFactory = dynamicinformer.NewFilteredDynamicSharedInformerFactory(dynClient, 0, corev1.NamespaceAll, nil)
 	c.LeaderElection = leaderElectionConfig
 
+	// c是schedulerappconfig.Config，在scheduler-framework中保存了自定义的调度器
 	return c, nil
 }
 

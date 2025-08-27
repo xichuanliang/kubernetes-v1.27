@@ -74,6 +74,7 @@ type Option func(runtime.Registry) error
 
 // NewSchedulerCommand creates a *cobra.Command object with default parameters and registryOptions
 func NewSchedulerCommand(registryOptions ...Option) *cobra.Command {
+	//
 	opts := options.NewOptions()
 
 	cmd := &cobra.Command{
@@ -119,6 +120,7 @@ for more information about scheduling and the kube-scheduler component.`,
 
 // runCommand runs the scheduler.
 func runCommand(cmd *cobra.Command, opts *options.Options, registryOptions ...Option) error {
+	// 检查并打印出kube-cheduler的version
 	verflag.PrintAndExitIfRequested()
 
 	// Activate logging as soon as possible, after that
@@ -127,8 +129,11 @@ func runCommand(cmd *cobra.Command, opts *options.Options, registryOptions ...Op
 		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
+	// 打印出kube-scheduler启动命令的参数。 --config="xxxx"
 	cliflag.PrintFlags(cmd.Flags())
 
+	// 注册SIGTERM 和 SIGINT信号的context，返回一个停止通道。当接收到任一信号时该通道将被关闭
+	// 改方法用于捕获对应信号并优雅退出
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
@@ -137,6 +142,7 @@ func runCommand(cmd *cobra.Command, opts *options.Options, registryOptions ...Op
 		cancel()
 	}()
 
+	//
 	cc, sched, err := Setup(ctx, opts, registryOptions...)
 	if err != nil {
 		return err
@@ -317,6 +323,7 @@ func Setup(ctx context.Context, opts *options.Options, outOfTreeRegistryOptions 
 		return nil, nil, utilerrors.NewAggregate(errs)
 	}
 
+	// c是schedulerappconfig.Config，在scheduler-framework中保存了自定义的调度器
 	c, err := opts.Config(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -325,6 +332,10 @@ func Setup(ctx context.Context, opts *options.Options, outOfTreeRegistryOptions 
 	// Get the completed config
 	cc := c.Complete()
 
+	// 创建自定义插件的registry
+	// outOfTreeRegistryOptions是多个自定义插件的函数，例如[]Option{WithPlugin("Foo", newFoo)}
+	// option()为WithPlugin()
+	// WithPlugin()，在每个自定义插件中需要调用，用来注册自定义插件
 	outOfTreeRegistry := make(runtime.Registry)
 	for _, option := range outOfTreeRegistryOptions {
 		if err := option(outOfTreeRegistry); err != nil {
@@ -333,8 +344,10 @@ func Setup(ctx context.Context, opts *options.Options, outOfTreeRegistryOptions 
 	}
 
 	recorderFactory := getRecorderFactory(&cc)
+	// Profiles 是不同的调度方案，每个方案可以包含不同的插件配置和参数
 	completedProfiles := make([]kubeschedulerconfig.KubeSchedulerProfile, 0)
 	// Create the scheduler.
+	// 创建一个scheduler的实例，其中Withxxxx是一种option模式，用于给scheduler中的参数赋值
 	sched, err := scheduler.New(cc.Client,
 		cc.InformerFactory,
 		cc.DynInformerFactory,
@@ -358,9 +371,11 @@ func Setup(ctx context.Context, opts *options.Options, outOfTreeRegistryOptions 
 	if err != nil {
 		return nil, nil, err
 	}
+	// 输出KubeSchedulerConfiguration的conf，其中opts.WriteConfigTo是路径，cc.ComponentConfig是conf内容
 	if err := options.LogOrWriteConfig(klog.FromContext(ctx), opts.WriteConfigTo, &cc.ComponentConfig, completedProfiles); err != nil {
 		return nil, nil, err
 	}
 
+	// 返回完整的config和scheduler
 	return &cc, sched, nil
 }

@@ -251,11 +251,14 @@ func New(client clientset.Interface,
 		stopEverything = wait.NeverStop
 	}
 
+	// 设置一些默认参数，parallelism等等
 	options := defaultSchedulerOptions
+	// 将哪些withxxxx，都对sheduler进行赋值
 	for _, opt := range opts {
 		opt(&options)
 	}
 
+	// applyDefaultProfile == false，判断是否设置默认的调度策略
 	if options.applyDefaultProfile {
 		var versionedCfg configv1.KubeSchedulerConfiguration
 		scheme.Scheme.Default(&versionedCfg)
@@ -266,25 +269,34 @@ func New(client clientset.Interface,
 		options.profiles = cfg.Profiles
 	}
 
+	// regitry是一个map，keu是内置插件的名称，value是内置插件实例的构造函数
 	registry := frameworkplugins.NewInTreeRegistry()
+	// 将内置插件和外置插件合并到registry中
 	if err := registry.Merge(options.frameworkOutOfTreeRegistry); err != nil {
 		return nil, err
 	}
 
 	metrics.Register()
 
+	// extenders类型的调度器插件，实际上是一个http服务器，通过请求http服务，
+	// 来决定调度是否成功。
+	// 这种方式的调度器有性能问题
 	extenders, err := buildExtenders(options.extenders, options.profiles)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't build extenders: %w", err)
 	}
 
+	// 拉取全量Pod和node信息的list实例
 	podLister := informerFactory.Core().V1().Pods().Lister()
 	nodeLister := informerFactory.Core().V1().Nodes().Lister()
 
+	// 创建一个空的snapshot用来存储每个节点的节点资源信息和pvc信息
 	snapshot := internalcache.NewEmptySnapshot()
 	clusterEventMap := make(map[framework.ClusterEvent]sets.String)
 	metricsRecorder := metrics.NewMetricsAsyncRecorder(1000, time.Second, stopCh)
 
+	// profiles 中一个map，map[string]framework.Framework
+	// map中key是profile中的scheduler name，val是每一个framework.Framework的实例
 	profiles, err := profile.NewMap(options.profiles, registry, recorderFactory, stopCh,
 		frameworkruntime.WithComponentConfigVersion(options.componentConfigVersion),
 		frameworkruntime.WithClientSet(client),
@@ -306,10 +318,12 @@ func New(client clientset.Interface,
 		return nil, errors.New("at least one profile is required")
 	}
 
+	// 将profiles中的所有PreQueuePlugin放入map中
 	preEnqueuePluginMap := make(map[string][]framework.PreEnqueuePlugin)
 	for profileName, profile := range profiles {
 		preEnqueuePluginMap[profileName] = profile.PreEnqueuePlugins()
 	}
+	// 创建一个优先级队列SchedulingQueue
 	podQueue := internalqueue.NewSchedulingQueue(
 		profiles[options.profiles[0].SchedulerName].QueueSortFunc(),
 		informerFactory,
@@ -327,6 +341,9 @@ func New(client clientset.Interface,
 		fwk.SetPodNominator(podQueue)
 	}
 
+	// assumedPod: 调度器已经决定将Pod调度到某个节点上，但还没有实际绑定到那个节点中
+	// durationToExpireAssumedPod：用于控制assumedPod在缓存中的过期时间
+	// schedulerCache用于在调度周期中提供缓存信息
 	schedulerCache := internalcache.New(durationToExpireAssumedPod, stopEverything)
 
 	// Setup cache debugger.

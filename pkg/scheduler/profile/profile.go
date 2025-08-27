@@ -38,6 +38,7 @@ func newProfile(cfg config.KubeSchedulerProfile, r frameworkruntime.Registry, re
 	stopCh <-chan struct{}, opts ...frameworkruntime.Option) (framework.Framework, error) {
 	recorder := recorderFact(cfg.SchedulerName)
 	opts = append(opts, frameworkruntime.WithEventRecorder(recorder))
+	// 从registry中初始化所需的调度插件
 	return frameworkruntime.NewFramework(r, &cfg, stopCh, opts...)
 }
 
@@ -51,6 +52,7 @@ func NewMap(cfgs []config.KubeSchedulerProfile, r frameworkruntime.Registry, rec
 	v := cfgValidator{m: m}
 
 	for _, cfg := range cfgs {
+		// 根据每一个KubeSchedulerProfile来实例化一个framework.Framework
 		p, err := newProfile(cfg, r, recorderFact, stopCh, opts...)
 		if err != nil {
 			return nil, fmt.Errorf("creating profile for scheduler name %s: %v", cfg.SchedulerName, err)
