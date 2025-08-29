@@ -99,7 +99,10 @@ type Scheduler struct {
 }
 
 func (s *Scheduler) applyDefaultHandlers() {
+	// 从nodelist中选择一个node， 用于将pod绑定到这个node中
+	// schedulePod运行各种plugin，用于判断将pod调度到那个节点中
 	s.SchedulePod = s.schedulePod
+	// 调度失败的时候，如何处理
 	s.FailureHandler = s.handleSchedulingFailure
 }
 
@@ -350,6 +353,7 @@ func New(client clientset.Interface,
 	debugger := cachedebugger.New(nodeLister, podLister, schedulerCache, podQueue)
 	debugger.ListenForSignal(stopEverything)
 
+	// 初始化一个scheduler
 	sched := &Scheduler{
 		Cache:                    schedulerCache,
 		client:                   client,
@@ -361,8 +365,11 @@ func New(client clientset.Interface,
 		SchedulingQueue:          podQueue,
 		Profiles:                 profiles,
 	}
+	// 设置调度方法
+	// 定义调度失败的时候，如何处理
 	sched.applyDefaultHandlers()
 
+	// 把各种event广播到各个informer中
 	addAllEventHandlers(sched, informerFactory, dynInformerFactory, unionedGVKs(clusterEventMap))
 
 	return sched, nil

@@ -126,6 +126,8 @@ func (sched *Scheduler) schedulingCycle(
 	podsToActivate *framework.PodsToActivate,
 ) (ScheduleResult, *framework.QueuedPodInfo, *framework.Status) {
 	pod := podInfo.Pod
+	// 通过 PreFilter plugins、Filter plugins、PreScore plugins、Score Plugins、
+	// NormalizeScore plugins 选择一个最合适的node
 	scheduleResult, err := sched.SchedulePod(ctx, fwk, state, pod)
 	if err != nil {
 		if err == ErrNoNodesAvailable {
@@ -150,6 +152,8 @@ func (sched *Scheduler) schedulingCycle(
 		}
 
 		// Run PostFilter plugins to attempt to make the pod schedulable in a future scheduling cycle.
+		// 仅在没有合适的节点时，执行PostFilter plugin
+		// PostFilter plugin：典型实现是抢占，试图通过抢占其他pod的资源使该pod可以调度
 		result, status := fwk.RunPostFilterPlugins(ctx, state, pod, fitError.Diagnosis.NodeToStatusMap)
 		msg := status.Message()
 		fitError.Diagnosis.PostFilterMsg = msg
@@ -185,6 +189,8 @@ func (sched *Scheduler) schedulingCycle(
 	}
 
 	// Run the Reserve method of reserve plugins.
+	// Reserve plugins 在实际将一个pod绑定到指定节点之前，运行该插件
+	// Reserve plugins 是有状态插件，
 	if sts := fwk.RunReservePluginsReserve(ctx, state, assumedPod, scheduleResult.SuggestedHost); !sts.IsSuccess() {
 		// trigger un-reserve to clean up state associated with the reserved Pod
 		fwk.RunReservePluginsUnreserve(ctx, state, assumedPod, scheduleResult.SuggestedHost)
@@ -198,6 +204,7 @@ func (sched *Scheduler) schedulingCycle(
 	}
 
 	// Run "permit" plugins.
+	// permit plugins：用于是否准许Pod绑定node，有3种状态，success、reject、wait
 	runPermitStatus := fwk.RunPermitPlugins(ctx, state, assumedPod, scheduleResult.SuggestedHost)
 	if !runPermitStatus.IsWait() && !runPermitStatus.IsSuccess() {
 		// trigger un-reserve to clean up state associated with the reserved Pod
@@ -234,16 +241,20 @@ func (sched *Scheduler) bindingCycle(
 	assumedPod := assumedPodInfo.Pod
 
 	// Run "permit" plugins.
+	// permit plugins: 等待wait状态的pod
 	if status := fwk.WaitOnPermit(ctx, assumedPod); !status.IsSuccess() {
 		return status
 	}
 
 	// Run "prebind" plugins.
+	// prebind plugins：对所需的网络、存储等资源进行预绑定
 	if status := fwk.RunPreBindPlugins(ctx, state, assumedPod, scheduleResult.SuggestedHost); !status.IsSuccess() {
 		return status
 	}
 
 	// Run "bind" plugins.
+	// bind plugins：bind plugin可以选择是否处理指定的pod。如果某个bind plugin选择处理某个Pod
+	// 剩余的bind plugin将被跳过
 	if status := sched.bind(ctx, fwk, assumedPod, scheduleResult.SuggestedHost, state); !status.IsSuccess() {
 		return status
 	}
@@ -256,6 +267,7 @@ func (sched *Scheduler) bindingCycle(
 		metrics.PodSchedulingDuration.WithLabelValues(getAttemptsLabel(assumedPodInfo)).Observe(metrics.SinceInSeconds(*assumedPodInfo.InitialAttemptTimestamp))
 	}
 	// Run "postbind" plugins.
+	// postbind 可以清理相关资源
 	fwk.RunPostBindPlugins(ctx, state, assumedPod, scheduleResult.SuggestedHost)
 
 	// At the end of a successful binding cycle, move up Pods if needed.
@@ -344,7 +356,7 @@ func (sched *Scheduler) schedulePod(ctx context.Context, fwk framework.Framework
 	if sched.nodeInfoSnapshot.NumNodes() == 0 {
 		return result, ErrNoNodesAvailable
 	}
-
+	// 通过运行 prefilter plugin、filter plugin 返回合适的节点
 	feasibleNodes, diagnosis, err := sched.findNodesThatFitPod(ctx, fwk, state, pod)
 	if err != nil {
 		return result, err
@@ -367,12 +379,13 @@ func (sched *Scheduler) schedulePod(ctx context.Context, fwk framework.Framework
 			FeasibleNodes:  1,
 		}, nil
 	}
-
+	// 对 feasibleNodes 进行打分，使用了preScore plugins、Score plugins、Normalize plugins
 	priorityList, err := prioritizeNodes(ctx, sched.Extenders, fwk, state, pod, feasibleNodes)
 	if err != nil {
 		return result, err
 	}
 
+	// 根据打完分数的Nodes列表，选取一个最适合的node匹配Pod
 	host, err := selectHost(priorityList)
 	trace.Step("Prioritizing done")
 
@@ -396,6 +409,7 @@ func (sched *Scheduler) findNodesThatFitPod(ctx context.Context, fwk framework.F
 		return nil, diagnosis, err
 	}
 	// Run "prefilter" plugins.
+	// 运行 prefilter plugin
 	preRes, s := fwk.RunPreFilterPlugins(ctx, state, pod)
 	if !s.IsSuccess() {
 		if !s.IsUnschedulable() {
@@ -442,6 +456,8 @@ func (sched *Scheduler) findNodesThatFitPod(ctx context.Context, fwk framework.F
 			nodes = append(nodes, nInfo)
 		}
 	}
+	// Run "filter" plugins.
+	// 运行 filter plugin，返回满足filter plugin条件的node，称为feasiblednode
 	feasibleNodes, err := sched.findNodesThatPassFilters(ctx, fwk, state, pod, diagnosis, nodes)
 	// always try to update the sched.nextStartNodeIndex regardless of whether an error has occurred
 	// this is helpful to make sure that all the nodes have a chance to be searched
@@ -450,7 +466,7 @@ func (sched *Scheduler) findNodesThatFitPod(ctx context.Context, fwk framework.F
 	if err != nil {
 		return nil, diagnosis, err
 	}
-
+	// 使用extender方式作为新增插件，此方式有性能问题
 	feasibleNodesAfterExtender, err := findNodesThatPassExtenders(sched.Extenders, pod, feasibleNodes, diagnosis.NodeToStatusMap)
 	if err != nil {
 		return nil, diagnosis, err
@@ -502,6 +518,7 @@ func (sched *Scheduler) findNodesThatPassFilters(
 	diagnosis framework.Diagnosis,
 	nodes []*framework.NodeInfo) ([]*v1.Node, error) {
 	numAllNodes := len(nodes)
+	// 计算参与过滤条件的 Nodes 数量
 	numNodesToFind := sched.numFeasibleNodesToFind(fwk.PercentageOfNodesToScore(), int32(numAllNodes))
 
 	// Create feasible list with enough space to avoid growing it
@@ -524,6 +541,7 @@ func (sched *Scheduler) findNodesThatPassFilters(
 		// We check the nodes starting from where we left off in the previous scheduling cycle,
 		// this is to make sure all nodes have the same chance of being examined across pods.
 		nodeInfo := nodes[(sched.nextStartNodeIndex+i)%numAllNodes]
+		// 运行filter plugin，判断 Nominated node是否合适
 		status := fwk.RunFilterPluginsWithNominatedPods(ctx, state, pod, nodeInfo)
 		if status.Code() == framework.Error {
 			errCh.SendErrorWithCancel(status.AsError(), cancel)
@@ -556,6 +574,7 @@ func (sched *Scheduler) findNodesThatPassFilters(
 
 	// Stops searching for more nodes once the configured number of feasible nodes
 	// are found.
+	// 并行执行函数  checkNode，并行判断每个节点是否满足 filter条件
 	fwk.Parallelizer().Until(ctx, numAllNodes, checkNode, metrics.Filter)
 	feasibleNodes = feasibleNodes[:feasibleNodesLen]
 	if err := errCh.ReceiveError(); err != nil {
@@ -675,12 +694,15 @@ func prioritizeNodes(
 	}
 
 	// Run PreScore plugins.
+	// 运行 PreScore plugins，如果preScore plugin出错，就终止调度流程
 	preScoreStatus := fwk.RunPreScorePlugins(ctx, state, pod, nodes)
 	if !preScoreStatus.IsSuccess() {
 		return nil, preScoreStatus.AsError()
 	}
 
 	// Run the Score plugins.
+	// 运行 score plugins，
+	// score plugins：本地是否有镜像、节点亲和性、pod的Loadbalance等等
 	nodesScores, scoreStatus := fwk.RunScorePlugins(ctx, state, pod, nodes)
 	if !scoreStatus.IsSuccess() {
 		return nil, scoreStatus.AsError()

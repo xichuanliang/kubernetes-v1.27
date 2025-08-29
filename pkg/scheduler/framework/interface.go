@@ -506,6 +506,7 @@ type BindPlugin interface {
 
 // Framework manages the set of plugins in use by the scheduling framework.
 // Configured plugins are called at specified points in a scheduling context.
+// FrameworkImpl 实现
 type Framework interface {
 	Handle
 

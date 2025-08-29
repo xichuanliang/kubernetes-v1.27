@@ -922,6 +922,7 @@ func (f *frameworkImpl) RunPreScorePlugins(
 		metrics.FrameworkExtensionPointDuration.WithLabelValues(metrics.PreScore, status.Code().String(), f.profileName).Observe(metrics.SinceInSeconds(startTime))
 	}()
 	skipPlugins := sets.New[string]()
+	// 执行PreScore plugins，进行打分预处理（亲和性、污点容忍等等）
 	for _, pl := range f.preScorePlugins {
 		status = f.runPreScorePlugin(ctx, pl, state, pod, nodes)
 		if status.IsSkip() {
@@ -972,6 +973,7 @@ func (f *frameworkImpl) RunScorePlugins(ctx context.Context, state *framework.Cy
 
 	if len(plugins) > 0 {
 		// Run Score method for each node in parallel.
+		// 运行score plugins，给每个节点设置score
 		f.Parallelizer().Until(ctx, len(nodes), func(index int) {
 			nodeName := nodes[index].Name
 			for _, pl := range plugins {
@@ -993,6 +995,8 @@ func (f *frameworkImpl) RunScorePlugins(ctx context.Context, state *framework.Cy
 	}
 
 	// Run NormalizeScore method for each ScorePlugin in parallel.
+	// 运行 NormalizeScore plugins，默认时nil
+	// NormalizeScore用来修改score
 	f.Parallelizer().Until(ctx, len(plugins), func(index int) {
 		pl := plugins[index]
 		if pl.ScoreExtensions() == nil {
