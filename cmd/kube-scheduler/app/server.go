@@ -103,6 +103,7 @@ for more information about scheduling and the kube-scheduler component.`,
 	nfs := opts.Flags
 	verflag.AddFlags(nfs.FlagSet("global"))
 	globalflag.AddGlobalFlags(nfs.FlagSet("global"), cmd.Name(), logs.SkipLoggingConfigurationFlags())
+	// 将所有参数加入到kube-schedule命令中
 	fs := cmd.Flags()
 	for _, f := range nfs.FlagSets {
 		fs.AddFlagSet(f)
@@ -130,6 +131,7 @@ func runCommand(cmd *cobra.Command, opts *options.Options, registryOptions ...Op
 		os.Exit(1)
 	}
 	// 打印出kube-scheduler启动命令的参数。 --config="xxxx"
+	// 此时的opts中已经有所有的命令参数了 --config="xxxx"中是调度的配置文件
 	cliflag.PrintFlags(cmd.Flags())
 
 	// 注册SIGTERM 和 SIGINT信号的context，返回一个停止通道。当接收到任一信号时该通道将被关闭
@@ -142,7 +144,7 @@ func runCommand(cmd *cobra.Command, opts *options.Options, registryOptions ...Op
 		cancel()
 	}()
 
-	//
+	// 根据args创建一个完整的conf和 初始化scheduler
 	cc, sched, err := Setup(ctx, opts, registryOptions...)
 	if err != nil {
 		return err
