@@ -60,12 +60,31 @@ const (
 
 // scheduleOne does the entire scheduling workflow for a single pod. It is serialized on the scheduling algorithm's host fitting.
 func (sched *Scheduler) scheduleOne(ctx context.Context) {
+	// NextPod使用的是一个闭包函数
+	// 这个函数在 pkg/scheduler/scheduler.go的New()函数中进行初始化，
+	// 其中internalqueue.MakeNextPodFunc(podQueue)这个函数具体写了如何取pod
+	// 	sched := &Scheduler{
+	// 	Cache:                    schedulerCache,
+	// 	client:                   client,
+	// 	nodeInfoSnapshot:         snapshot,
+	// 	percentageOfNodesToScore: options.percentageOfNodesToScore,
+	// 	Extenders:                extenders,
+	// 	NextPod:                  internalqueue.MakeNextPodFunc(podQueue),
+	// 	StopEverything:           stopEverything,
+	// 	SchedulingQueue:          podQueue,
+	// 	Profiles:                 profiles,
+	// }
+	// 从activeQ中获取优先级最高的pod
+	// 如果activeQ为空，检查backoffQ和unschedulableQ
 	podInfo := sched.NextPod()
 	// pod could be nil when schedulerQueue is closed
 	if podInfo == nil || podInfo.Pod == nil {
 		return
 	}
 	pod := podInfo.Pod
+	// 获取调度的framework
+	// Profiles是kube-scheduler支持的调度配置，每个KubeSchedulerProfile对应一个独立的调度器，并有一个唯一的名字。
+	// Pod可以指定调度器名字选择调度器，如果未指定任何调度程序名字，则将使用“default-scheduler”配置进行调度。
 	fwk, err := sched.frameworkForPod(pod)
 	if err != nil {
 		// This shouldn't happen, because we only accept for scheduling the pods
@@ -90,7 +109,7 @@ func (sched *Scheduler) scheduleOne(ctx context.Context) {
 
 	schedulingCycleCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-
+	// 尝试调度一个pod
 	scheduleResult, assumedPodInfo, status := sched.schedulingCycle(schedulingCycleCtx, state, fwk, podInfo, start, podsToActivate)
 	if !status.IsSuccess() {
 		sched.FailureHandler(schedulingCycleCtx, fwk, assumedPodInfo, status, scheduleResult.nominatingInfo, start)
@@ -204,7 +223,7 @@ func (sched *Scheduler) schedulingCycle(
 	}
 
 	// Run "permit" plugins.
-	// permit plugins：用于是否准许Pod绑定node，有3种状态，success、reject、wait
+	// permit plugins：用于是否准许Pod绑定node，有3种状态，approve、deny、wait
 	runPermitStatus := fwk.RunPermitPlugins(ctx, state, assumedPod, scheduleResult.SuggestedHost)
 	if !runPermitStatus.IsWait() && !runPermitStatus.IsSuccess() {
 		// trigger un-reserve to clean up state associated with the reserved Pod
@@ -266,7 +285,6 @@ func (sched *Scheduler) bindingCycle(
 	if assumedPodInfo.InitialAttemptTimestamp != nil {
 		metrics.PodSchedulingDuration.WithLabelValues(getAttemptsLabel(assumedPodInfo)).Observe(metrics.SinceInSeconds(*assumedPodInfo.InitialAttemptTimestamp))
 	}
-	// Run "postbind" plugins.
 	// postbind 可以清理相关资源
 	fwk.RunPostBindPlugins(ctx, state, assumedPod, scheduleResult.SuggestedHost)
 

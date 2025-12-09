@@ -376,7 +376,11 @@ func New(client clientset.Interface,
 }
 
 // Run begins watching and scheduling. It starts scheduling and blocked until the context is done.
+// 启动调度器的核心逻辑，管理调度队列并执行实际的Pod调度工作，直到接受停止信号
 func (sched *Scheduler) Run(ctx context.Context) {
+	// 开启两个goroutine，判断是否把backoff queue和unscheduler queue的Pod 移至active pod
+	// backoff queue：暂时无法找到合适节点的Pod
+	// unschedulable queue：暂时无法找到合适节点的pod
 	sched.SchedulingQueue.Run()
 
 	// We need to start scheduleOne loop in a dedicated goroutine,
@@ -385,6 +389,8 @@ func (sched *Scheduler) Run(ctx context.Context) {
 	// If there are no new pods to schedule, it will be hanging there
 	// and if done in this goroutine it will be blocking closing
 	// SchedulingQueue, in effect causing a deadlock on shutdown.
+	// 启动kube-shceduler的调度主逻辑
+	// scheduleOne：每次调度一个Pod的核心函数
 	go wait.UntilWithContext(ctx, sched.scheduleOne, 0)
 
 	<-ctx.Done()
