@@ -1012,6 +1012,7 @@ func calculateEffectiveGracePeriod(status *podSyncStatus, pod *v1.Pod, options *
 // because data is missing, or the pod was terminated before start, canEverStart
 // is false. This method can only be called while holding the pod lock.
 func (p *podWorkers) allowPodStart(pod *v1.Pod) (canStart bool, canEverStart bool) {
+	// 非statice pod直接允许重启
 	if !kubetypes.IsStaticPod(pod) {
 		// TODO: Do we want to allow non-static pods with the same full name?
 		// Note that it may disable the force deletion of pods.
@@ -1022,9 +1023,11 @@ func (p *podWorkers) allowPodStart(pod *v1.Pod) (canStart bool, canEverStart boo
 		klog.ErrorS(nil, "Pod sync status does not exist, the worker should not be running", "pod", klog.KObj(pod), "podUID", pod.UID)
 		return false, false
 	}
+	// 如果pod的状态为Termination中，则不允许重启
 	if status.IsTerminationRequested() {
 		return false, false
 	}
+	// 暂时不启动，加入backoff队列，以后再次判断
 	if !p.allowStaticPodStart(status.fullname, pod.UID) {
 		p.workQueue.Enqueue(pod.UID, wait.Jitter(p.backOffPeriod, workerBackOffPeriodJitterFactor))
 		return false, true
@@ -1035,6 +1038,9 @@ func (p *podWorkers) allowPodStart(pod *v1.Pod) (canStart bool, canEverStart boo
 // allowStaticPodStart tries to start the static pod and returns true if
 // 1. there are no other started static pods with the same fullname
 // 2. the uid matches that of the first valid static pod waiting to start
+// 返回true
+// 1. 不存在其他已启动的同名静态Pod
+// 2. 当前Pod的UID与等待启动的第一个有效静态Pod的UID匹配
 func (p *podWorkers) allowStaticPodStart(fullname string, uid types.UID) bool {
 	startedUID, started := p.startedStaticPodsByFullname[fullname]
 	if started {
@@ -1097,6 +1103,7 @@ func (p *podWorkers) cleanupUnstartedPod(pod *v1.Pod, status *podSyncStatus) {
 // This method should ensure that either status.pendingUpdate is cleared and merged into status.activeUpdate,
 // or when a pod cannot be started status.pendingUpdate remains the same. Pods that have not been started
 // should never have an activeUpdate because that is exposed to downstream components on started pods.
+// 消费Pod 更新事件 并决定是否/如何启动Pod同步过程
 func (p *podWorkers) startPodSync(podUID types.UID) (ctx context.Context, update podWork, canStart, canEverStart, ok bool) {
 	p.podLock.Lock()
 	defer p.podLock.Unlock()
@@ -1121,6 +1128,7 @@ func (p *podWorkers) startPodSync(podUID types.UID) (ctx context.Context, update
 	}
 
 	// consume the pending update
+	// 消费Pod pending 事件
 	update.WorkType = status.WorkType()
 	update.Options = *status.pendingUpdate
 	status.pendingUpdate = nil
@@ -1159,8 +1167,10 @@ func (p *podWorkers) startPodSync(podUID types.UID) (ctx context.Context, update
 	}
 
 	// verify we can start
+	// 非static的pod直接允许重启
 	canStart, canEverStart = p.allowPodStart(update.Options.Pod)
 	switch {
+	// 永远不能启动
 	case !canEverStart:
 		p.cleanupUnstartedPod(update.Options.Pod, status)
 		status.working = false
@@ -1169,6 +1179,7 @@ func (p *podWorkers) startPodSync(podUID types.UID) (ctx context.Context, update
 		}
 		klog.V(4).InfoS("Pod cannot start ever", "pod", klog.KObj(update.Options.Pod), "podUID", podUID, "updateType", update.WorkType)
 		return ctx, update, canStart, canEverStart, true
+	// 暂时不能启动
 	case !canStart:
 		// this is the only path we don't start the pod, so we need to put the change back in pendingUpdate
 		status.pendingUpdate = &update.Options
@@ -1176,7 +1187,7 @@ func (p *podWorkers) startPodSync(podUID types.UID) (ctx context.Context, update
 		klog.V(4).InfoS("Pod cannot start yet", "pod", klog.KObj(update.Options.Pod), "podUID", podUID)
 		return ctx, update, canStart, canEverStart, true
 	}
-
+	// 可以启动，标记状态
 	// mark the pod as started
 	status.startedAt = p.clock.Now()
 	status.mergeLastUpdate(update.Options)
@@ -1204,9 +1215,15 @@ func podUIDAndRefForUpdate(update UpdatePodOptions) (types.UID, klog.ObjectRef) 
 // to trigger new UpdatePod calls. SyncKnownPods will only retry pods that are no longer known to the
 // caller. When a pod transitions working->terminating or terminating->terminated, the next update is
 // queued immediately and no kubelet action is required.
+// podWorkerLoop 在一个 goroutine 中管理对某个 Pod 的顺序状态更新，并在达到最终状态后退出。该循环负责将 Pod 推动经过四个主要阶段：
+// 等待启动：确保不会有两个具有相同 UID 或相同 fullname 的 Pod 同时运行
+// 同步（Sync）：通过协调期望的 Pod status与 Pod 的运行时状态来执行 Pod 的初始化
+// 终止中（Terminating）：确保 Pod 中所有正在运行的容器都被停止
+// 已终止（Terminated）：清理在 Pod 被删除之前必须释放的所有资源
 func (p *podWorkers) podWorkerLoop(podUID types.UID, podUpdates <-chan struct{}) {
 	var lastSyncTime time.Time
 	for range podUpdates {
+		// 获取pod是否可以启动，以及记录pod的当前状态
 		ctx, update, canStart, canEverStart, ok := p.startPodSync(podUID)
 		// If we had no update waiting, it means someone initialized the channel without filling out pendingUpdate.
 		if !ok {
